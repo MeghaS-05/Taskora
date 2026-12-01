@@ -1,0 +1,43 @@
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from app.core.config import settings
+from app.db.mongodb import connect_to_mongodb, close_mongodb_connection
+from app.routes.health import router as health_router
+from app.db.mongodb import connect_to_mongodb, close_mongodb_connection
+from app.routes.tasks import router as tasks_router
+from app.routes.tasks import router as tasks_router
+from app.routes.projects import router as projects_router
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    # Startup
+    await connect_to_mongodb()
+
+    yield
+
+    # Shutdown
+    await close_mongodb_connection()
+
+
+app = FastAPI(
+    title=settings.APP_NAME,
+    description="AI-powered project management platform",
+    version=settings.APP_VERSION,
+    debug=settings.DEBUG,
+    lifespan=lifespan
+)
+
+
+app.include_router(health_router)
+app.include_router(tasks_router)
+app.include_router(projects_router)
+
+
+@app.get("/")
+async def home():
+    return {
+        "message": f"Welcome to {settings.APP_NAME} API!",
+        "status": "running",
+        "version": settings.APP_VERSION
+    }
