@@ -7,6 +7,8 @@ from app.db.mongodb import connect_to_mongodb, close_mongodb_connection
 from app.routes.tasks import router as tasks_router
 from app.routes.tasks import router as tasks_router
 from app.routes.projects import router as projects_router
+from app.routes.auth import router as auth_router
+from app.routes.workspaces import router as workspaces_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -32,6 +34,8 @@ app = FastAPI(
 app.include_router(health_router)
 app.include_router(tasks_router)
 app.include_router(projects_router)
+app.include_router(auth_router)
+app.include_router(workspaces_router)
 
 
 @app.get("/")

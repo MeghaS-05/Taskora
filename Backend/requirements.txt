@@ -2,3 +2,6 @@ fastapi
 uvicorn
 pydantic-settings
 pymongo
+bcrypt
+PyJWT
+email-validator
