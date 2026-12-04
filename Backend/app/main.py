@@ -9,6 +9,9 @@ from app.routes.tasks import router as tasks_router
 from app.routes.projects import router as projects_router
 from app.routes.auth import router as auth_router
 from app.routes.workspaces import router as workspaces_router
+from app.routes.collaboration import router as collaboration_router
+from app.routes.ai import router as ai_router
+from app.routes.dashboard import router as dashboard_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -36,7 +39,9 @@ app.include_router(tasks_router)
 app.include_router(projects_router)
 app.include_router(auth_router)
 app.include_router(workspaces_router)
-
+app.include_router(collaboration_router)
+app.include_router(ai_router)
+app.include_router(dashboard_router)
 
 @app.get("/")
 async def home():

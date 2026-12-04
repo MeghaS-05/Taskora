@@ -1,18 +1,23 @@
-from pydantic import BaseModel, Field
+
+from pydantic import BaseModel, Field, EmailStr
 from typing import Optional, Literal
 
-WorkspaceRole = Literal["owner","admin","member"]
+WorkspaceRole = Literal["owner", "admin", "member"]
+
 
 class WorkspaceCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=100)
     description: Optional[str] = None
 
+
 class WorkspaceUpdate(BaseModel):
-    name: str = Field(..., min_length=2,max_length=100)
+    name: Optional[str] = Field(None, min_length=2, max_length=100)
     description: Optional[str] = None
 
+
 class MemberAdd(BaseModel):
-    email: str
+    email: EmailStr
+
 
 class MemberRoleUpdate(BaseModel):
-    role: Literal["admin","member"]
+    role: Literal["admin", "member"]

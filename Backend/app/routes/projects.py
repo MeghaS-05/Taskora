@@ -1,20 +1,68 @@
 
 from fastapi import APIRouter, HTTPException, status, Depends
 from bson import ObjectId
+from datetime import datetime, timezone
 
 from app.schemas.project import ProjectCreate, ProjectUpdate
 from app.db.mongodb import database
 from app.dependencies.auth import get_current_user
 
 
-router = APIRouter(
-    prefix="/projects",
-    tags=["Projects"]
-)
+router = APIRouter(prefix="/projects", tags=["Projects"])
 
 
 # ==========================================
-# 1. CREATE PROJECT - POST
+# WORKSPACE ACCESS HELPERS
+# ==========================================
+
+async def get_workspace_access(workspace_id: str, user_id: str):
+    if not ObjectId.is_valid(workspace_id):
+        raise HTTPException(status_code=400, detail="Invalid workspace ID")
+
+    workspace = await database["Workspace"].find_one({
+        "_id": ObjectId(workspace_id)
+    })
+
+    if workspace is None:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+
+    member = next(
+        (m for m in workspace.get("members", [])
+         if m.get("user_id") == user_id),
+        None
+    )
+
+    if member is None:
+        raise HTTPException(status_code=403, detail="You are not a workspace member")
+
+    return workspace, member["role"]
+
+
+async def get_project_access(project_id: str, user_id: str):
+    if not ObjectId.is_valid(project_id):
+        raise HTTPException(status_code=400, detail="Invalid project ID")
+
+    project = await database["Project"].find_one({
+        "_id": ObjectId(project_id)
+    })
+
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    workspace, role = await get_workspace_access(
+        project["workspace_id"], user_id
+    )
+
+    return project, workspace, role
+
+
+def serialize_project(project):
+    project["_id"] = str(project["_id"])
+    return project
+
+
+# ==========================================
+# 1. CREATE PROJECT
 # ==========================================
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
@@ -22,55 +70,62 @@ async def create_project(
     project: ProjectCreate,
     current_user: dict = Depends(get_current_user)
 ):
+    user_id = str(current_user["_id"])
 
-    # Convert project schema into dictionary
+    workspace, role = await get_workspace_access(
+        project.workspace_id, user_id
+    )
+
+    if role not in ["owner", "admin"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Only workspace owners and admins can create projects"
+        )
+
     project_data = project.model_dump(mode="json")
+    project_data["owner_id"] = user_id
+    project_data["created_at"] = datetime.now(timezone.utc)
+    project_data["updated_at"] = datetime.now(timezone.utc)
 
-    # Assign project ownership to logged-in user
-    project_data["owner_id"] = str(current_user["_id"])
-
-    # Insert project into MongoDB
     result = await database["Project"].insert_one(project_data)
 
-    # Fetch the newly created project
     new_project = await database["Project"].find_one(
         {"_id": result.inserted_id}
     )
 
-    # Convert MongoDB ObjectId into string
-    new_project["_id"] = str(new_project["_id"])
-
     return {
         "message": "Project created successfully!",
-        "project": new_project
+        "project": serialize_project(new_project)
     }
 
 
 # ==========================================
-# 2. GET ALL USER PROJECTS - GET
+# 2. GET ALL ACCESSIBLE PROJECTS
 # ==========================================
 
 @router.get("/")
 async def get_projects(
     current_user: dict = Depends(get_current_user)
 ):
+    user_id = str(current_user["_id"])
 
-    # Find only projects belonging to logged-in user
-    cursor = database["Project"].find(
-        {
-            "owner_id": str(current_user["_id"])
-        }
-    )
+    cursor = database["Workspace"].find({
+        "members.user_id": user_id
+    })
+
+    workspace_ids = []
+
+    async for workspace in cursor:
+        workspace_ids.append(str(workspace["_id"]))
+
+    project_cursor = database["Project"].find({
+        "workspace_id": {"$in": workspace_ids}
+    })
 
     projects = []
 
-    # Iterate through MongoDB cursor
-    async for project in cursor:
-
-        # Convert ObjectId into string
-        project["_id"] = str(project["_id"])
-
-        projects.append(project)
+    async for project in project_cursor:
+        projects.append(serialize_project(project))
 
     return {
         "count": len(projects),
@@ -79,7 +134,7 @@ async def get_projects(
 
 
 # ==========================================
-# 3. GET PROJECT BY ID - GET
+# 3. GET PROJECT BY ID
 # ==========================================
 
 @router.get("/{project_id}")
@@ -87,39 +142,15 @@ async def get_project(
     project_id: str,
     current_user: dict = Depends(get_current_user)
 ):
-
-    # STEP 1: Validate project ID
-    if not ObjectId.is_valid(project_id):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid project ID"
-        )
-
-    # STEP 2: Find project belonging to current user
-    project = await database["Project"].find_one(
-        {
-            "_id": ObjectId(project_id),
-            "owner_id": str(current_user["_id"])
-        }
+    project, workspace, role = await get_project_access(
+        project_id, str(current_user["_id"])
     )
 
-    # STEP 3: If project does not exist or belongs to another user
-    if project is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Project not found"
-        )
-
-    # STEP 4: Convert ObjectId into string
-    project["_id"] = str(project["_id"])
-
-    return {
-        "project": project
-    }
+    return {"project": serialize_project(project)}
 
 
 # ==========================================
-# 4. UPDATE PROJECT - PUT
+# 4. UPDATE PROJECT
 # ==========================================
 
 @router.put("/{project_id}")
@@ -128,54 +159,46 @@ async def update_project(
     project: ProjectUpdate,
     current_user: dict = Depends(get_current_user)
 ):
+    existing, workspace, role = await get_project_access(
+        project_id, str(current_user["_id"])
+    )
 
-    # STEP 1: Validate project ID
-    if not ObjectId.is_valid(project_id):
+    if role not in ["owner", "admin"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Only workspace owners and admins can update projects"
+        )
+
+    project_data = project.model_dump(
+        mode="json",
+        exclude_unset=True
+    )
+
+    if not project_data:
         raise HTTPException(
             status_code=400,
-            detail="Invalid project ID"
+            detail="No project fields provided for update"
         )
 
-    # STEP 2: Convert updated project data into dictionary
-    project_data = project.model_dump(mode="json")
+    project_data["updated_at"] = datetime.now(timezone.utc)
 
-    # STEP 3: Update only the project owned by current user
-    result = await database["Project"].update_one(
-        {
-            "_id": ObjectId(project_id),
-            "owner_id": str(current_user["_id"])
-        },
-        {
-            "$set": project_data
-        }
+    await database["Project"].update_one(
+        {"_id": ObjectId(project_id)},
+        {"$set": project_data}
     )
 
-    # STEP 4: Check whether project exists and belongs to user
-    if result.matched_count == 0:
-        raise HTTPException(
-            status_code=404,
-            detail="Project not found"
-        )
-
-    # STEP 5: Fetch updated project
-    updated_project = await database["Project"].find_one(
-        {
-            "_id": ObjectId(project_id),
-            "owner_id": str(current_user["_id"])
-        }
-    )
-
-    # STEP 6: Convert ObjectId into string
-    updated_project["_id"] = str(updated_project["_id"])
+    updated = await database["Project"].find_one({
+        "_id": ObjectId(project_id)
+    })
 
     return {
         "message": "Project updated successfully!",
-        "project": updated_project
+        "project": serialize_project(updated)
     }
 
 
 # ==========================================
-# 5. DELETE PROJECT - DELETE
+# 5. DELETE PROJECT
 # ==========================================
 
 @router.delete("/{project_id}")
@@ -183,43 +206,23 @@ async def delete_project(
     project_id: str,
     current_user: dict = Depends(get_current_user)
 ):
+    project, workspace, role = await get_project_access(
+        project_id, str(current_user["_id"])
+    )
 
-    # STEP 1: Validate project ID
-    if not ObjectId.is_valid(project_id):
+    if role not in ["owner", "admin"]:
         raise HTTPException(
-            status_code=400,
-            detail="Invalid project ID"
+            status_code=403,
+            detail="Only workspace owners and admins can delete projects"
         )
 
-    # STEP 2: Find project belonging to current user
-    project = await database["Project"].find_one(
-        {
-            "_id": ObjectId(project_id),
-            "owner_id": str(current_user["_id"])
-        }
-    )
+    await database["Task"].delete_many({
+        "project_id": project_id
+    })
 
-    # STEP 3: Check whether project exists
-    if project is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Project not found"
-        )
-
-    # STEP 4: Delete all tasks belonging to this project
-    await database["Task"].delete_many(
-        {
-            "project_id": project_id
-        }
-    )
-
-    # STEP 5: Delete the project
-    await database["Project"].delete_one(
-        {
-            "_id": ObjectId(project_id),
-            "owner_id": str(current_user["_id"])
-        }
-    )
+    await database["Project"].delete_one({
+        "_id": ObjectId(project_id)
+    })
 
     return {
         "message": "Project and its tasks deleted successfully!",
@@ -228,7 +231,7 @@ async def delete_project(
 
 
 # ==========================================
-# 6. GET ALL TASKS OF A PROJECT - GET
+# 6. GET PROJECT TASKS
 # ==========================================
 
 @router.get("/{project_id}/tasks")
@@ -236,54 +239,23 @@ async def get_project_tasks(
     project_id: str,
     current_user: dict = Depends(get_current_user)
 ):
-
-    # STEP 1: Validate project ID
-    if not ObjectId.is_valid(project_id):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid project ID"
-        )
-
-    # STEP 2: Find project belonging to current user
-    project = await database["Project"].find_one(
-        {
-            "_id": ObjectId(project_id),
-            "owner_id": str(current_user["_id"])
-        }
+    project, workspace, role = await get_project_access(
+        project_id, str(current_user["_id"])
     )
 
-    # STEP 3: Check whether project exists
-    if project is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Project not found"
-        )
+    cursor = database["Task"].find({
+        "project_id": project_id
+    })
 
-    # STEP 4: Find tasks belonging to the project
-    cursor = database["Task"].find(
-        {
-            "project_id": project_id
-        }
-    )
-
-    # STEP 5: Store tasks in a list
     tasks = []
 
-    # STEP 6: Iterate through MongoDB cursor
     async for task in cursor:
-
-        # Convert MongoDB ObjectId into string
         task["_id"] = str(task["_id"])
-
         tasks.append(task)
 
-    # STEP 7: Convert project ObjectId into string
-    project["_id"] = str(project["_id"])
-
-    # STEP 8: Return project and its tasks
     return {
         "message": "Project tasks fetched successfully!",
-        "project": project,
+        "project": serialize_project(project),
         "count": len(tasks),
         "tasks": tasks
     }

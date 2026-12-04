@@ -9,6 +9,7 @@ database = client[settings.DATABASE_NAME]
 
 
 async def connect_to_mongodb():
+    
 
     await client.admin.command("ping")
 
@@ -23,6 +24,21 @@ async def connect_to_mongodb():
         "expires_at",
         expireAfterSeconds=0
     )
+
+    await database["Comment"].create_index([
+        ("task_id",1),
+        ("created_at",1)
+    ])
+
+    await database["Activity"].create_index([
+        ("task_id",1),
+        ("created_at",-1)
+    ])
+
+    await database["Subtask"].create_index([
+        ("task_id",1),
+        ("created_at",1)
+    ])
 
     print("Connected to local MongoDB successfully!")
 
